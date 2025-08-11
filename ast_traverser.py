@@ -575,12 +575,347 @@ class ASTTraverser:
             source_code = None
         
         return self.extract_identifiers_in_range(root_node, start_line, end_line, source_code)
+    
+    def extract_scopes_in_range(self, root_node: Node, start_line: int, end_line: int, source_code: bytes = None) -> List[Dict[str, Any]]:
+        """
+        Extract all scopes (functions, classes, globals, macros) that intersect with a specific line range.
+        
+        Args:
+            root_node (Node): Root AST node
+            start_line (int): Start line number (1-based)
+            end_line (int): End line number (1-based, inclusive)
+            source_code (bytes): Original source code bytes (optional)
+            
+        Returns:
+            List[Dict[str, Any]]: List of scope information dictionaries
+        """
+        scopes = []
+        
+        def _is_range_intersect(scope_start: int, scope_end: int, target_start: int, target_end: int) -> bool:
+            """Check if two ranges intersect."""
+            return not (scope_end < target_start or scope_start > target_end)
+        
+        def _extract_scope_info(node: Node, scope_type: str) -> Dict[str, Any]:
+            """Extract basic scope information from a node."""
+            scope_info = {
+                'type': scope_type,
+                'name': None,
+                'start_line': node.start_point[0] + 1,
+                'end_line': node.end_point[0] + 1,
+                'start_byte': node.start_byte,
+                'end_byte': node.end_byte,
+                'node_type': node.type,
+                'content': None
+            }
+            
+            if source_code:
+                scope_info['content'] = source_code[node.start_byte:node.end_byte].decode('utf8', errors='ignore')
+            
+            return scope_info
+        
+        def _extract_function_scope(node: Node) -> Dict[str, Any]:
+            """Extract function scope information."""
+            scope_info = _extract_scope_info(node, 'function')
+            
+            # Extract function name and signature
+            for child in node.children:
+                if child.type == 'function_declarator':
+                    for subchild in child.children:
+                        if subchild.type == 'identifier':
+                            scope_info['name'] = subchild.text.decode('utf8')
+                            break
+                elif child.type in ['primitive_type', 'type_identifier', 'qualified_identifier']:
+                    scope_info['return_type'] = child.text.decode('utf8')
+            
+            return scope_info
+        
+        def _extract_class_scope(node: Node) -> Dict[str, Any]:
+            """Extract class/struct scope information."""
+            scope_info = _extract_scope_info(node, 'class' if node.type == 'class_specifier' else 'struct')
+            
+            # Extract class/struct name
+            for child in node.children:
+                if child.type == 'type_identifier':
+                    scope_info['name'] = child.text.decode('utf8')
+                    break
+            
+            return scope_info
+        
+        def _extract_namespace_scope(node: Node) -> Dict[str, Any]:
+            """Extract namespace scope information."""
+            scope_info = _extract_scope_info(node, 'namespace')
+            
+            # Extract namespace name
+            for child in node.children:
+                if child.type == 'identifier':
+                    scope_info['name'] = child.text.decode('utf8')
+                    break
+            
+            return scope_info
+        
+        def _extract_enum_scope(node: Node) -> Dict[str, Any]:
+            """Extract enum scope information."""
+            scope_info = _extract_scope_info(node, 'enum')
+            
+            # Extract enum name
+            for child in node.children:
+                if child.type == 'type_identifier':
+                    scope_info['name'] = child.text.decode('utf8')
+                    break
+            
+            return scope_info
+        
+        def _extract_typedef_scope(node: Node) -> Dict[str, Any]:
+            """Extract typedef scope information."""
+            scope_info = _extract_scope_info(node, 'typedef')
+            
+            # Extract typedef name (usually the last identifier)
+            identifiers = []
+            for child in node.children:
+                if child.type == 'type_identifier' or child.type == 'identifier':
+                    identifiers.append(child.text.decode('utf8'))
+            
+            if identifiers:
+                scope_info['name'] = identifiers[-1]  # Last identifier is usually the new type name
+            
+            return scope_info
+        
+        def _extract_variable_scope(node: Node) -> List[Dict[str, Any]]:
+            """Extract global variable scope information."""
+            variable_scopes = []
+            var_type = None
+            
+            # Extract type information
+            for child in node.children:
+                if child.type in ['primitive_type', 'type_identifier', 'qualified_identifier']:
+                    var_type = child.text.decode('utf8')
+                    break
+            
+            # Extract variable names
+            for child in node.children:
+                if child.type == 'init_declarator':
+                    for subchild in child.children:
+                        if subchild.type == 'identifier':
+                            scope_info = _extract_scope_info(node, 'global_variable')
+                            scope_info['name'] = subchild.text.decode('utf8')
+                            scope_info['var_type'] = var_type
+                            variable_scopes.append(scope_info)
+                            break
+                elif child.type == 'identifier':
+                    scope_info = _extract_scope_info(node, 'global_variable')
+                    scope_info['name'] = child.text.decode('utf8')
+                    scope_info['var_type'] = var_type
+                    variable_scopes.append(scope_info)
+            
+            return variable_scopes
+        
+        def _extract_macro_scope(node: Node) -> Dict[str, Any]:
+            """Extract macro definition scope information."""
+            scope_info = _extract_scope_info(node, 'macro')
+            
+            # Extract macro name
+            for child in node.children:
+                if child.type == 'identifier':
+                    scope_info['name'] = child.text.decode('utf8')
+                    break
+            
+            return scope_info
+        
+        def _traverse_for_scopes(node: Node):
+            """Recursively traverse AST to find all scopes."""
+            node_start_line = node.start_point[0] + 1
+            node_end_line = node.end_point[0] + 1
+            
+            # Check if this node intersects with our target range
+            if _is_range_intersect(node_start_line, node_end_line, start_line, end_line):
+                
+                # Function definitions
+                if node.type == 'function_definition':
+                    scope_info = _extract_function_scope(node)
+                    scopes.append(scope_info)
+                
+                # Class and struct definitions
+                elif node.type in ['class_specifier', 'struct_specifier']:
+                    scope_info = _extract_class_scope(node)
+                    scopes.append(scope_info)
+                
+                # Namespace definitions
+                elif node.type == 'namespace_definition':
+                    scope_info = _extract_namespace_scope(node)
+                    scopes.append(scope_info)
+                
+                # Enum definitions
+                elif node.type == 'enum_specifier':
+                    scope_info = _extract_enum_scope(node)
+                    scopes.append(scope_info)
+                
+                # Typedef declarations
+                elif node.type == 'type_definition':
+                    scope_info = _extract_typedef_scope(node)
+                    scopes.append(scope_info)
+                
+                # Global variable declarations (only at top level)
+                elif node.type == 'declaration' and node.parent and node.parent.type == 'translation_unit':
+                    variable_scopes = _extract_variable_scope(node)
+                    scopes.extend(variable_scopes)
+                
+                # Preprocessor macros
+                elif node.type == 'preproc_def':
+                    scope_info = _extract_macro_scope(node)
+                    scopes.append(scope_info)
+            
+            # Continue traversing children
+            for child in node.children:
+                _traverse_for_scopes(child)
+        
+        _traverse_for_scopes(root_node)
+        
+        # Sort scopes by start line
+        scopes.sort(key=lambda x: x['start_line'])
+        
+        return scopes
+    
+    def extract_scopes_from_file_range(self, file_path: str, start_line: int, end_line: int) -> List[Dict[str, Any]]:
+        """
+        Extract all scopes from a specific line range in a file.
+        
+        Args:
+            file_path (str): Path to the C/C++ file
+            start_line (int): Start line number (1-based)
+            end_line (int): End line number (1-based, inclusive)
+            
+        Returns:
+            List[Dict[str, Any]]: List of scope information dictionaries
+        """
+        root_node = self.parse_file(file_path)
+        if not root_node:
+            return []
+        
+        # Read source code for accurate text extraction
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                source_code = f.read().encode('utf8')
+        except (FileNotFoundError, UnicodeDecodeError):
+            source_code = None
+        
+        return self.extract_scopes_in_range(root_node, start_line, end_line, source_code)
+    
+    def get_nested_scopes_at_line(self, file_path: str, line_number: int) -> List[Dict[str, Any]]:
+        """
+        Get all nested scopes that contain a specific line number.
+        This returns scopes from outermost to innermost.
+        
+        Args:
+            file_path (str): Path to the C/C++ file
+            line_number (int): Line number (1-based)
+            
+        Returns:
+            List[Dict[str, Any]]: List of nested scope information from outermost to innermost
+        """
+        root_node = self.parse_file(file_path)
+        if not root_node:
+            return []
+        
+        # Read source code for accurate text extraction
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                source_code = f.read().encode('utf8')
+        except (FileNotFoundError, UnicodeDecodeError):
+            source_code = None
+        
+        nested_scopes = []
+        
+        def _traverse_for_nested_scopes(node: Node, depth: int = 0):
+            """Recursively find nested scopes containing the target line."""
+            node_start_line = node.start_point[0] + 1
+            node_end_line = node.end_point[0] + 1
+            
+            # Check if this node contains our target line
+            if node_start_line <= line_number <= node_end_line:
+                
+                scope_info = None
+                
+                # Function definitions
+                if node.type == 'function_definition':
+                    scope_info = {
+                        'type': 'function',
+                        'name': None,
+                        'start_line': node_start_line,
+                        'end_line': node_end_line,
+                        'depth': depth,
+                        'node_type': node.type
+                    }
+                    # Extract function name
+                    for child in node.children:
+                        if child.type == 'function_declarator':
+                            for subchild in child.children:
+                                if subchild.type == 'identifier':
+                                    scope_info['name'] = subchild.text.decode('utf8')
+                                    break
+                
+                # Class and struct definitions
+                elif node.type in ['class_specifier', 'struct_specifier']:
+                    scope_info = {
+                        'type': 'class' if node.type == 'class_specifier' else 'struct',
+                        'name': None,
+                        'start_line': node_start_line,
+                        'end_line': node_end_line,
+                        'depth': depth,
+                        'node_type': node.type
+                    }
+                    # Extract class/struct name
+                    for child in node.children:
+                        if child.type == 'type_identifier':
+                            scope_info['name'] = child.text.decode('utf8')
+                            break
+                
+                # Namespace definitions
+                elif node.type == 'namespace_definition':
+                    scope_info = {
+                        'type': 'namespace',
+                        'name': None,
+                        'start_line': node_start_line,
+                        'end_line': node_end_line,
+                        'depth': depth,
+                        'node_type': node.type
+                    }
+                    # Extract namespace name
+                    for child in node.children:
+                        if child.type == 'identifier':
+                            scope_info['name'] = child.text.decode('utf8')
+                            break
+                
+                # Compound statements (blocks)
+                elif node.type == 'compound_statement':
+                    scope_info = {
+                        'type': 'block',
+                        'name': 'block',
+                        'start_line': node_start_line,
+                        'end_line': node_end_line,
+                        'depth': depth,
+                        'node_type': node.type
+                    }
+                
+                if scope_info:
+                    nested_scopes.append(scope_info)
+                
+                # Continue traversing children with increased depth
+                for child in node.children:
+                    _traverse_for_nested_scopes(child, depth + 1)
+        
+        _traverse_for_nested_scopes(root_node)
+        
+        # Sort by depth (outermost first) and then by start line
+        nested_scopes.sort(key=lambda x: (x['depth'], x['start_line']))
+        
+        return nested_scopes
 
 
 def main():
     """Main function demonstrating the AST traverser."""
     if len(sys.argv) < 2:
-        print("Usage: python ast_traverser.py <c_or_cpp_file>")
+        print("Usage: python ast_traverser.py <c_or_cpp_file> [start_line] [end_line]")
+        print("       python ast_traverser.py <c_or_cpp_file> --scope-at-line <line_number>")
         sys.exit(1)
     
     file_path = sys.argv[1]
@@ -594,6 +929,35 @@ def main():
     if not root_node:
         print("Failed to parse the file")
         sys.exit(1)
+    
+    # Check for scope analysis at specific line
+    if len(sys.argv) == 4 and sys.argv[2] == "--scope-at-line":
+        line_number = int(sys.argv[3])
+        print(f"\n6. Nested Scopes at Line {line_number}:")
+        print("-" * 30)
+        nested_scopes = traverser.get_nested_scopes_at_line(file_path, line_number)
+        for i, scope in enumerate(nested_scopes):
+            indent = "  " * scope['depth']
+            print(f"{indent}{scope['type']}: {scope['name']} [Lines {scope['start_line']}-{scope['end_line']}]")
+        return
+    
+    # Check for range analysis
+    if len(sys.argv) >= 4:
+        start_line = int(sys.argv[2])
+        end_line = int(sys.argv[3])
+        
+        print(f"\n6. Scopes in Range {start_line}-{end_line}:")
+        print("-" * 30)
+        scopes = traverser.extract_scopes_from_file_range(file_path, start_line, end_line)
+        for scope in scopes:
+            print(f"  {scope['type']}: {scope['name']} [Lines {scope['start_line']}-{scope['end_line']}]")
+        
+        print(f"\n7. Identifiers in Range {start_line}-{end_line}:")
+        print("-" * 30)
+        identifiers = traverser.extract_identifiers_from_file_range(file_path, start_line, end_line)
+        for i, identifier in enumerate(identifiers):
+            print(f"  {i+1}. {identifier}")
+        return
     
     print("\n1. AST Structure (first 5 levels):")
     print("-" * 30)
